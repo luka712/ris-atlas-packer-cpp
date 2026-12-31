@@ -1,6 +1,8 @@
 #include <stdio.h>
 
+#include <cstdint>
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include "atlas_internal.hpp"
@@ -94,8 +96,27 @@ ris_atlas_packer_error LoadPngFile(const char* path, SourceImage& out_image) {
   out_image.height = height;
   out_image.rgba.assign(pixels,
                         pixels + static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+  out_image.hash = HashBytes(bytes.data(), bytes.size());
   stbi_image_free(pixels);
   return RIS_ATLAS_PACKER_SUCCESS;
+}
+
+std::string HashBytes(const uint8_t* bytes, size_t size) {
+  uint64_t hash = 14695981039346656037ull;
+  for (size_t i = 0; i < size; ++i) {
+    hash ^= bytes[i];
+    hash *= 1099511628211ull;
+  }
+  char text[17];
+  std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
+  return text;
+}
+
+const char* ColorSpaceName(ris_atlas_packer_color_space color_space) {
+  if (color_space == RIS_ATLAS_PACKER_COLOR_SPACE_LINEAR) {
+    return "linear";
+  }
+  return "srgb";
 }
 
 ris_atlas_packer_error WritePngFile(const char* path, int32_t width, int32_t height,

@@ -43,6 +43,8 @@ enum class ErrorCode : uint32_t {
   DuplicateName = 10,
   /** RIS_ATLAS_PACKER_NOT_FOUND. */
   NotFound = 11,
+  /** RIS_ATLAS_PACKER_UNSUPPORTED_VERSION. */
+  UnsupportedVersion = 12,
 };
 
 }  // namespace ris_atlas_packer

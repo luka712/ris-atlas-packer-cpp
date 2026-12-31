@@ -16,6 +16,11 @@ AtlasBuilder::AtlasBuilder(const PackOptions& options) {
   c_options.trim = options.trim ? 1u : 0u;
   c_options.allow_rotation = options.allow_rotation ? 1u : 0u;
   c_options.sheet_name = options.sheet_name.c_str();
+  c_options.pivot_x = options.pivot_x;
+  c_options.pivot_y = options.pivot_y;
+  c_options.premultiply_alpha = options.premultiply_alpha ? 1u : 0u;
+  c_options.color_space = static_cast<ris_atlas_packer_color_space>(options.color_space);
+  c_options.group_animations = options.group_animations ? 1u : 0u;
   last_error_ = static_cast<ErrorCode>(ris_atlas_packer_builder_create(&c_options, &builder_));
 }
 
@@ -61,6 +66,36 @@ ErrorCode AtlasBuilder::AddDirectory(const char* path, bool recursive) {
   }
   return static_cast<ErrorCode>(
       ris_atlas_packer_builder_add_directory(builder_, path, recursive ? 1u : 0u));
+}
+
+ErrorCode AtlasBuilder::SetPivot(const char* sprite_name, float pivot_x, float pivot_y) {
+  if (builder_ == nullptr) {
+    return ErrorCode::InvalidArgument;
+  }
+  return static_cast<ErrorCode>(
+      ris_atlas_packer_builder_set_pivot(builder_, sprite_name, pivot_x, pivot_y));
+}
+
+ErrorCode AtlasBuilder::SetNineSlice(const char* sprite_name, int32_t left, int32_t top,
+                                     int32_t right, int32_t bottom) {
+  if (builder_ == nullptr) {
+    return ErrorCode::InvalidArgument;
+  }
+  return static_cast<ErrorCode>(
+      ris_atlas_packer_builder_set_nine_slice(builder_, sprite_name, left, top, right, bottom));
+}
+
+ErrorCode AtlasBuilder::MatchesFile(const char* json_path, bool& out_match) const {
+  if (builder_ == nullptr) {
+    return ErrorCode::InvalidArgument;
+  }
+  uint32_t match = 0;
+  const ErrorCode error =
+      static_cast<ErrorCode>(ris_atlas_packer_builder_matches_file(builder_, json_path, &match));
+  if (error == ErrorCode::Success) {
+    out_match = match != 0;
+  }
+  return error;
 }
 
 ErrorCode AtlasBuilder::Pack(Atlas& atlas) {

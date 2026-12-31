@@ -17,6 +17,9 @@
 extern "C" {
 #endif
 
+/** Atlas description format written by this library. */
+#define RIS_ATLAS_PACKER_FORMAT_VERSION 1
+
 /**
  * @brief Result code returned by the C API.
  *
@@ -46,8 +49,22 @@ typedef enum ris_atlas_packer_error {
   /** Two sprites were added with the same name. */
   RIS_ATLAS_PACKER_DUPLICATE_NAME = 10,
   /** No sprite with the requested name exists. */
-  RIS_ATLAS_PACKER_NOT_FOUND = 11
+  RIS_ATLAS_PACKER_NOT_FOUND = 11,
+  /** The description uses a format_version newer than this library supports. */
+  RIS_ATLAS_PACKER_UNSUPPORTED_VERSION = 12
 } ris_atlas_packer_error;
+
+/**
+ * @brief Color space stored as page metadata. Pixels are not converted.
+ *
+ * @note AI-generated documentation.
+ */
+typedef enum ris_atlas_packer_color_space {
+  /** sRGB, the default. */
+  RIS_ATLAS_PACKER_COLOR_SPACE_SRGB = 0,
+  /** Linear. Stored as metadata only. */
+  RIS_ATLAS_PACKER_COLOR_SPACE_LINEAR = 1
+} ris_atlas_packer_color_space;
 
 /**
  * @brief Packing options. Fill with ris_atlas_packer_options_init() before changing fields.
@@ -67,25 +84,34 @@ typedef struct ris_atlas_packer_options {
   /**
    * When 1, each page is shrunk to the smallest power-of-two size that still contains the
    * packed sprites (plus trailing padding), and max_width / max_height must themselves be
-   * powers of two. When 0, every page is written at max_width by max_height, matching
-   * RisSpriteToolkit. Default 0.
+   * powers of two. When 0, every page is written at max_width by max_height. Default 0.
    */
   uint32_t power_of_two;
   /**
    * When 1, fully transparent border pixels (alpha == 0) are cropped before packing.
-   * The original size and the crop offset are stored on the sprite. Default 0.
+   * Default 0.
    */
   uint32_t trim;
   /**
    * When 1, a sprite may be rotated 90 degrees clockwise if that placement is lower on the
-   * page. Default 0, matching RisSpriteToolkit, which never rotates.
+   * page. Default 0.
    */
   uint32_t allow_rotation;
   /**
    * Base name of the atlas pages. Page i is named "<sheet_name>_<i>". Default "sprite_sheet".
-   * Must be set before packing. A null pointer selects the default.
+   * A null pointer selects the default.
    */
   const char* sheet_name;
+  /** Default pivot X in 0..1. Default 0.5. */
+  float pivot_x;
+  /** Default pivot Y in 0..1. Default 0.5. */
+  float pivot_y;
+  /** When 1, page pixels are stored premultiplied by alpha. Default 0. */
+  uint32_t premultiply_alpha;
+  /** Page color-space metadata. Default sRGB. */
+  ris_atlas_packer_color_space color_space;
+  /** When 1, group sprites named "<base>_<number>" into animations. Default 1. */
+  uint32_t group_animations;
 } ris_atlas_packer_options;
 
 /**
@@ -105,43 +131,92 @@ typedef struct ris_atlas_packer_rect {
 } ris_atlas_packer_rect;
 
 /**
- * @brief One packed sprite, as stored in the atlas description.
+ * @brief Trim rectangle inside the original source image.
+ *
+ * @note AI-generated documentation.
+ */
+typedef struct ris_atlas_packer_trim {
+  /** 1 when the sprite was trimmed. */
+  uint32_t trimmed;
+  /** Left offset of the kept pixels inside the original image. */
+  int32_t x;
+  /** Top offset of the kept pixels inside the original image. */
+  int32_t y;
+  /** Original source width. */
+  int32_t original_width;
+  /** Original source height. */
+  int32_t original_height;
+} ris_atlas_packer_trim;
+
+/**
+ * @brief Nine-slice borders in pixels, measured on the unrotated trimmed sprite.
+ *
+ * @note AI-generated documentation.
+ */
+typedef struct ris_atlas_packer_nine_slice {
+  /** 1 when nine-slice borders were set. */
+  uint32_t enabled;
+  /** Left border in pixels. */
+  int32_t left;
+  /** Top border in pixels. */
+  int32_t top;
+  /** Right border in pixels. */
+  int32_t right;
+  /** Bottom border in pixels. */
+  int32_t bottom;
+} ris_atlas_packer_nine_slice;
+
+/**
+ * @brief Texture coordinates of a sprite rectangle on its page.
+ *
+ * @note AI-generated documentation.
+ */
+typedef struct ris_atlas_packer_uv {
+  /** Left coordinate, rect.x / page width. */
+  float u0;
+  /** Top coordinate, rect.y / page height. */
+  float v0;
+  /** Right coordinate, (rect.x + rect.width) / page width. */
+  float u1;
+  /** Bottom coordinate, (rect.y + rect.height) / page height. */
+  float v1;
+} ris_atlas_packer_uv;
+
+/**
+ * @brief One packed sprite.
  *
  * String pointers are owned by the atlas and stay valid until the atlas is destroyed.
+ *
+ * Rotation is 90 degrees clockwise. `rect` is the rectangle occupied on the page after that
+ * rotation, so a trimmed sprite of size W x H is stored as H x W. A trimmed pixel (sx, sy)
+ * lands at (rect.x + trimmed_height - 1 - sy, rect.y + sx). The page-rect corners map as:
+ * top-left of the rect is the trimmed sprite's bottom-left, top-right is the trimmed top-left,
+ * bottom-right is the trimmed top-right, and bottom-left is the trimmed bottom-right.
+ * To draw the sprite upright, rotate the sampled rectangle 90 degrees counter-clockwise.
  *
  * @note AI-generated documentation.
  */
 typedef struct ris_atlas_packer_sprite_info {
-  /** Sprite name (source file name without extension). */
+  /** Sprite name. For directory inputs this is the relative path with forward slashes and no extension. */
   const char* name;
-  /** Source file name, including the .png extension. */
-  const char* file_name;
   /** Name of the page that contains this sprite. */
   const char* page_name;
   /** Index of the page that contains this sprite. */
   int32_t page_index;
-  /** Pixel rectangle of the sprite on its page. If rotated, width and height are swapped. */
-  ris_atlas_packer_rect source_rect;
-  /** Left texture coordinate, source_rect.x / page width. */
-  float u0;
-  /** Right texture coordinate, (source_rect.x + source_rect.width) / page width. */
-  float u1;
-  /** Top texture coordinate, source_rect.y / page height. */
-  float v0;
-  /** Bottom texture coordinate, (source_rect.y + source_rect.height) / page height. */
-  float v1;
+  /** Pixel rectangle on the page. Width and height are swapped when rotated is 1. */
+  ris_atlas_packer_rect rect;
   /** 1 if the sprite was rotated 90 degrees clockwise when packed. */
   uint32_t rotated;
-  /** 1 if transparent borders were cropped. */
-  uint32_t trimmed;
-  /** Width of the source image before trimming. */
-  int32_t original_width;
-  /** Height of the source image before trimming. */
-  int32_t original_height;
-  /** X offset of the trimmed rectangle inside the original image. */
-  int32_t trim_offset_x;
-  /** Y offset of the trimmed rectangle inside the original image. */
-  int32_t trim_offset_y;
+  /** Trim info. trimmed is 0 when the source was packed in full. */
+  ris_atlas_packer_trim trim;
+  /** Pivot X in 0..1. */
+  float pivot_x;
+  /** Pivot Y in 0..1. */
+  float pivot_y;
+  /** Nine-slice borders. enabled is 0 when unset. */
+  ris_atlas_packer_nine_slice nine_slice;
+  /** FNV-1a 64-bit hash of the source PNG bytes, as 16 lowercase hex digits. */
+  const char* hash;
 } ris_atlas_packer_sprite_info;
 
 /**
@@ -154,19 +229,18 @@ typedef struct ris_atlas_packer_sprite_info {
 typedef struct ris_atlas_packer_page_info {
   /** Page name, for example "sprite_sheet_0". */
   const char* name;
-  /** Page name as stored in the description file (RisSpriteToolkit writes the name without
-   * extension). */
-  const char* file_name;
   /** Page image file name, for example "sprite_sheet_0.png". */
-  const char* file_path;
+  const char* image;
   /** Page width in pixels. */
   int32_t width;
   /** Page height in pixels. */
   int32_t height;
   /** Padding used when this page was packed. */
   int32_t padding;
-  /** Image format. Always "PNG" in version 0.1.0. */
-  const char* format;
+  /** 1 if the page pixels are premultiplied by alpha. */
+  uint32_t premultiplied_alpha;
+  /** Color-space metadata. */
+  ris_atlas_packer_color_space color_space;
   /** Number of sprites on this page. */
   int32_t sprite_count;
 } ris_atlas_packer_page_info;
@@ -174,8 +248,7 @@ typedef struct ris_atlas_packer_page_info {
 /** Opaque atlas builder. Create with ris_atlas_packer_builder_create(). */
 typedef struct ris_atlas_packer_builder ris_atlas_packer_builder;
 
-/** Opaque packed or loaded atlas. Create with ris_atlas_packer_builder_pack() or
- * ris_atlas_packer_atlas_load(). */
+/** Opaque packed or loaded atlas. Create with ris_atlas_packer_builder_pack() or ris_atlas_packer_atlas_load(). */
 typedef struct ris_atlas_packer_atlas ris_atlas_packer_atlas;
 
 #ifdef __cplusplus

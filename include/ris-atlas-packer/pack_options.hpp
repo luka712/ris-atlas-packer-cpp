@@ -16,7 +16,19 @@
 namespace ris_atlas_packer {
 
 /**
- * @brief Options that control page size, padding, trimming and rotation.
+ * @brief Color space stored as page metadata. Pixels are not converted.
+ *
+ * @note AI-generated documentation.
+ */
+enum class ColorSpace : uint32_t {
+  /** sRGB, the default. */
+  Srgb = 0,
+  /** Linear. Stored as metadata only. */
+  Linear = 1,
+};
+
+/**
+ * @brief Options that control page size, padding, trimming, rotation and metadata.
  *
  * @note AI-generated documentation.
  */
@@ -35,6 +47,16 @@ struct API_EXPORT PackOptions {
   bool allow_rotation = false;
   /** Base name of the atlas pages. Default "sprite_sheet". */
   std::string sheet_name = "sprite_sheet";
+  /** Default pivot X in 0..1. Default 0.5. */
+  float pivot_x = 0.5f;
+  /** Default pivot Y in 0..1. Default 0.5. */
+  float pivot_y = 0.5f;
+  /** Premultiply page pixels by alpha. Default false. */
+  bool premultiply_alpha = false;
+  /** Page color-space metadata. Default sRGB. */
+  ColorSpace color_space = ColorSpace::Srgb;
+  /** Group sprites named "<base>_<number>" into animations. Default true. */
+  bool group_animations = true;
 };
 
 }  // namespace ris_atlas_packer

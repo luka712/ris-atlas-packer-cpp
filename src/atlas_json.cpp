@@ -1,749 +1,381 @@
+#include "atlas_internal.hpp"
+
+#include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
 
-#include "atlas_internal.hpp"
+#include <nlohmann/json.hpp>
 
 namespace ris_atlas_packer_internal {
 
 namespace {
 
-void AppendEscaped(std::string& out, const std::string& value) {
-  out.push_back('"');
-  for (char ch : value) {
-    switch (ch) {
-      case '"':
-        out += "\\\"";
-        break;
-      case '\\':
-        out += "\\\\";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (static_cast<unsigned char>(ch) < 0x20) {
-          char buffer[8];
-          std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned char>(ch));
-          out += buffer;
-        } else {
-          out.push_back(ch);
-        }
-        break;
-    }
-  }
-  out.push_back('"');
-}
+constexpr const char* kSchemaUrl =
+    "https://raw.githubusercontent.com/luka712/ris-atlas-packer-cpp/develop/schema/"
+    "ris-atlas.schema.json";
 
-void AppendIndent(std::string& out, int depth) {
-  out.append(static_cast<size_t>(depth) * 2, ' ');
-}
-
-struct JsonParser {
-  const std::string& text;
-  size_t pos = 0;
-  bool failed = false;
-
-  void SkipWs() {
-    while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) {
-      ++pos;
-    }
-  }
-
-  bool Consume(char expected) {
-    SkipWs();
-    if (pos >= text.size() || text[pos] != expected) {
-      failed = true;
-      return false;
-    }
-    ++pos;
+bool ParseColorSpace(const std::string& text, ris_atlas_packer_color_space& out) {
+  if (text == "srgb") {
+    out = RIS_ATLAS_PACKER_COLOR_SPACE_SRGB;
     return true;
   }
-
-  bool ParseString(std::string& out) {
-    SkipWs();
-    if (pos >= text.size() || text[pos] != '"') {
-      failed = true;
-      return false;
-    }
-    ++pos;
-    out.clear();
-    while (pos < text.size()) {
-      const char ch = text[pos++];
-      if (ch == '"') {
-        return true;
-      }
-      if (ch == '\\') {
-        if (pos >= text.size()) {
-          failed = true;
-          return false;
-        }
-        const char esc = text[pos++];
-        switch (esc) {
-          case '"':
-          case '\\':
-          case '/':
-            out.push_back(esc);
-            break;
-          case 'n':
-            out.push_back('\n');
-            break;
-          case 'r':
-            out.push_back('\r');
-            break;
-          case 't':
-            out.push_back('\t');
-            break;
-          case 'u': {
-            if (pos + 4 > text.size()) {
-              failed = true;
-              return false;
-            }
-            unsigned code = 0;
-            for (int i = 0; i < 4; ++i) {
-              const char hex = text[pos++];
-              code <<= 4;
-              if (hex >= '0' && hex <= '9') {
-                code |= static_cast<unsigned>(hex - '0');
-              } else if (hex >= 'a' && hex <= 'f') {
-                code |= static_cast<unsigned>(hex - 'a' + 10);
-              } else if (hex >= 'A' && hex <= 'F') {
-                code |= static_cast<unsigned>(hex - 'A' + 10);
-              } else {
-                failed = true;
-                return false;
-              }
-            }
-            if (code < 0x80) {
-              out.push_back(static_cast<char>(code));
-            } else {
-              // Names in this format are file stems; keep non-ASCII as UTF-8 replacement-safe bytes
-              // only for the BMP. Encode as UTF-8.
-              if (code < 0x800) {
-                out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-              } else {
-                out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-              }
-            }
-            break;
-          }
-          default:
-            failed = true;
-            return false;
-        }
-      } else {
-        out.push_back(ch);
-      }
-    }
-    failed = true;
-    return false;
-  }
-
-  bool ParseNumber(double& out) {
-    SkipWs();
-    const size_t start = pos;
-    if (pos < text.size() && (text[pos] == '-' || text[pos] == '+')) {
-      ++pos;
-    }
-    bool any = false;
-    while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) {
-      any = true;
-      ++pos;
-    }
-    if (pos < text.size() && text[pos] == '.') {
-      ++pos;
-      while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) {
-        any = true;
-        ++pos;
-      }
-    }
-    if (pos < text.size() && (text[pos] == 'e' || text[pos] == 'E')) {
-      ++pos;
-      if (pos < text.size() && (text[pos] == '-' || text[pos] == '+')) {
-        ++pos;
-      }
-      while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) {
-        ++pos;
-      }
-    }
-    if (!any) {
-      failed = true;
-      return false;
-    }
-    out = std::strtod(text.c_str() + start, nullptr);
+  if (text == "linear") {
+    out = RIS_ATLAS_PACKER_COLOR_SPACE_LINEAR;
     return true;
   }
-
-  bool ParseBool(bool& out) {
-    SkipWs();
-    if (text.compare(pos, 4, "true") == 0) {
-      pos += 4;
-      out = true;
-      return true;
-    }
-    if (text.compare(pos, 5, "false") == 0) {
-      pos += 5;
-      out = false;
-      return true;
-    }
-    failed = true;
-    return false;
-  }
-
-  bool SkipValue() {
-    SkipWs();
-    if (pos >= text.size()) {
-      failed = true;
-      return false;
-    }
-    const char ch = text[pos];
-    if (ch == '"') {
-      std::string ignored;
-      return ParseString(ignored);
-    }
-    if (ch == '{') {
-      return SkipObject();
-    }
-    if (ch == '[') {
-      return SkipArray();
-    }
-    if (ch == 't' || ch == 'f') {
-      bool ignored = false;
-      return ParseBool(ignored);
-    }
-    if (text.compare(pos, 4, "null") == 0) {
-      pos += 4;
-      return true;
-    }
-    double ignored = 0;
-    return ParseNumber(ignored);
-  }
-
-  bool SkipObject() {
-    if (!Consume('{')) {
-      return false;
-    }
-    SkipWs();
-    if (pos < text.size() && text[pos] == '}') {
-      ++pos;
-      return true;
-    }
-    while (!failed) {
-      std::string key;
-      if (!ParseString(key) || !Consume(':') || !SkipValue()) {
-        return false;
-      }
-      SkipWs();
-      if (pos < text.size() && text[pos] == ',') {
-        ++pos;
-        continue;
-      }
-      return Consume('}');
-    }
-    return false;
-  }
-
-  bool SkipArray() {
-    if (!Consume('[')) {
-      return false;
-    }
-    SkipWs();
-    if (pos < text.size() && text[pos] == ']') {
-      ++pos;
-      return true;
-    }
-    while (!failed) {
-      if (!SkipValue()) {
-        return false;
-      }
-      SkipWs();
-      if (pos < text.size() && text[pos] == ',') {
-        ++pos;
-        continue;
-      }
-      return Consume(']');
-    }
-    return false;
-  }
-};
-
-bool ParseRect(JsonParser& parser, ris_atlas_packer_rect& rect) {
-  if (!parser.Consume('{')) {
-    return false;
-  }
-  bool have_x = false;
-  bool have_y = false;
-  bool have_w = false;
-  bool have_h = false;
-  parser.SkipWs();
-  if (parser.pos < parser.text.size() && parser.text[parser.pos] == '}') {
-    ++parser.pos;
-    return false;
-  }
-  while (!parser.failed) {
-    std::string key;
-    if (!parser.ParseString(key) || !parser.Consume(':')) {
-      return false;
-    }
-    double number = 0;
-    if (key == "x" || key == "y" || key == "width" || key == "height") {
-      if (!parser.ParseNumber(number)) {
-        return false;
-      }
-      const int32_t value = static_cast<int32_t>(number);
-      if (key == "x") {
-        rect.x = value;
-        have_x = true;
-      } else if (key == "y") {
-        rect.y = value;
-        have_y = true;
-      } else if (key == "width") {
-        rect.width = value;
-        have_w = true;
-      } else {
-        rect.height = value;
-        have_h = true;
-      }
-    } else if (!parser.SkipValue()) {
-      return false;
-    }
-    parser.SkipWs();
-    if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-      ++parser.pos;
-      continue;
-    }
-    if (!parser.Consume('}')) {
-      return false;
-    }
-    break;
-  }
-  return have_x && have_y && have_w && have_h && rect.width > 0 && rect.height > 0;
+  return false;
 }
 
-bool ParseSprite(JsonParser& parser, SpriteRecord& sprite) {
-  if (!parser.Consume('{')) {
+bool ReadRect(const nlohmann::json& value, ris_atlas_packer_rect& rect) {
+  if (!value.is_object()) {
     return false;
   }
-  bool have_name = false;
-  bool have_file = false;
-  bool have_rect = false;
-  bool have_u0 = false;
-  bool have_u1 = false;
-  bool have_v0 = false;
-  bool have_v1 = false;
-  parser.SkipWs();
-  while (!parser.failed) {
-    std::string key;
-    if (!parser.ParseString(key) || !parser.Consume(':')) {
-      return false;
-    }
-    if (key == "name") {
-      have_name = parser.ParseString(sprite.name);
-    } else if (key == "file_name") {
-      have_file = parser.ParseString(sprite.file_name);
-    } else if (key == "source_rect") {
-      have_rect = ParseRect(parser, sprite.source_rect);
-    } else if (key == "u0" || key == "u1" || key == "v0" || key == "v1") {
-      double number = 0;
-      if (!parser.ParseNumber(number)) {
-        return false;
-      }
-      const float value = static_cast<float>(number);
-      if (key == "u0") {
-        sprite.u0 = value;
-        have_u0 = true;
-      } else if (key == "u1") {
-        sprite.u1 = value;
-        have_u1 = true;
-      } else if (key == "v0") {
-        sprite.v0 = value;
-        have_v0 = true;
-      } else {
-        sprite.v1 = value;
-        have_v1 = true;
-      }
-    } else if (key == "rotated" || key == "trimmed") {
-      bool flag = false;
-      if (!parser.ParseBool(flag)) {
-        return false;
-      }
-      if (key == "rotated") {
-        sprite.rotated = flag;
-      } else {
-        sprite.trimmed = flag;
-      }
-    } else if (key == "original_width" || key == "original_height" || key == "trim_offset_x" ||
-               key == "trim_offset_y") {
-      double number = 0;
-      if (!parser.ParseNumber(number)) {
-        return false;
-      }
-      const int32_t value = static_cast<int32_t>(number);
-      if (key == "original_width") {
-        sprite.original_width = value;
-      } else if (key == "original_height") {
-        sprite.original_height = value;
-      } else if (key == "trim_offset_x") {
-        sprite.trim_offset_x = value;
-      } else {
-        sprite.trim_offset_y = value;
-      }
-    } else if (!parser.SkipValue()) {
-      return false;
-    }
-    if (parser.failed) {
-      return false;
-    }
-    parser.SkipWs();
-    if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-      ++parser.pos;
-      continue;
-    }
-    if (!parser.Consume('}')) {
-      return false;
-    }
-    break;
-  }
-  if (!have_name || !have_file || !have_rect || !have_u0 || !have_u1 || !have_v0 || !have_v1) {
+  rect.x = value.at("x").get<int32_t>();
+  rect.y = value.at("y").get<int32_t>();
+  rect.width = value.at("width").get<int32_t>();
+  rect.height = value.at("height").get<int32_t>();
+  return rect.width > 0 && rect.height > 0;
+}
+
+bool ReadSpriteV1(const nlohmann::json& value, SpriteRecord& sprite) {
+  sprite.name = value.at("name").get<std::string>();
+  if (!ReadRect(value.at("rect"), sprite.rect)) {
     return false;
   }
-  if (sprite.original_width <= 0) {
-    sprite.original_width = sprite.rotated ? sprite.source_rect.height : sprite.source_rect.width;
+  sprite.rotated = value.value("rotated", false);
+  sprite.hash = value.value("hash", std::string());
+  if (value.contains("trim")) {
+    const nlohmann::json& trim = value.at("trim");
+    sprite.trimmed = true;
+    sprite.trim_x = trim.at("x").get<int32_t>();
+    sprite.trim_y = trim.at("y").get<int32_t>();
+    sprite.original_width = trim.at("original_width").get<int32_t>();
+    sprite.original_height = trim.at("original_height").get<int32_t>();
+  } else {
+    sprite.original_width = sprite.rotated ? sprite.rect.height : sprite.rect.width;
+    sprite.original_height = sprite.rotated ? sprite.rect.width : sprite.rect.height;
   }
-  if (sprite.original_height <= 0) {
-    sprite.original_height = sprite.rotated ? sprite.source_rect.width : sprite.source_rect.height;
+  if (value.contains("pivot")) {
+    sprite.pivot_x = value.at("pivot").at("x").get<float>();
+    sprite.pivot_y = value.at("pivot").at("y").get<float>();
+  }
+  if (value.contains("nine_slice")) {
+    const nlohmann::json& slice = value.at("nine_slice");
+    sprite.nine_slice_set = true;
+    sprite.nine_left = slice.at("left").get<int32_t>();
+    sprite.nine_top = slice.at("top").get<int32_t>();
+    sprite.nine_right = slice.at("right").get<int32_t>();
+    sprite.nine_bottom = slice.at("bottom").get<int32_t>();
+  }
+  return !sprite.name.empty();
+}
+
+bool ReadPageV1(const nlohmann::json& value, PageRecord& page, std::vector<SpriteRecord>& sprites,
+                int32_t page_index) {
+  page.name = value.at("name").get<std::string>();
+  page.image = value.at("image").get<std::string>();
+  page.width = value.at("width").get<int32_t>();
+  page.height = value.at("height").get<int32_t>();
+  page.padding = value.value("padding", 0);
+  page.premultiplied_alpha = value.value("premultiplied_alpha", false);
+  const std::string space = value.value("color_space", std::string("srgb"));
+  if (!ParseColorSpace(space, page.color_space) || page.width <= 0 || page.height <= 0) {
+    return false;
+  }
+  for (const nlohmann::json& sprite_json : value.at("sprites")) {
+    SpriteRecord sprite;
+    if (!ReadSpriteV1(sprite_json, sprite)) {
+      return false;
+    }
+    sprite.page_name = page.name;
+    sprite.page_index = page_index;
+    sprites.push_back(sprite);
+    ++page.sprite_count;
   }
   return true;
 }
 
-bool ParsePage(JsonParser& parser, PageRecord& page, std::vector<SpriteRecord>& sprites,
-               int32_t page_index) {
-  if (!parser.Consume('{')) {
-    return false;
-  }
-  bool have_name = false;
-  bool have_file = false;
-  parser.SkipWs();
-  while (!parser.failed) {
-    std::string key;
-    if (!parser.ParseString(key) || !parser.Consume(':')) {
-      return false;
-    }
-    if (key == "name") {
-      have_name = parser.ParseString(page.name);
-    } else if (key == "file_name") {
-      have_file = parser.ParseString(page.file_name);
-    } else if (key == "file_path") {
-      if (!parser.ParseString(page.file_path)) {
-        return false;
-      }
-    } else if (key == "padding") {
-      double number = 0;
-      if (!parser.ParseNumber(number)) {
-        return false;
-      }
-      page.padding = static_cast<int32_t>(number);
-    } else if (key == "format") {
-      if (!parser.ParseString(page.format)) {
-        return false;
-      }
-    } else if (key == "width" || key == "height") {
-      double number = 0;
-      if (!parser.ParseNumber(number)) {
-        return false;
-      }
-      if (key == "width") {
-        page.width = static_cast<int32_t>(number);
-      } else {
-        page.height = static_cast<int32_t>(number);
-      }
-    } else if (key == "sprites") {
-      if (!parser.Consume('[')) {
-        return false;
-      }
-      parser.SkipWs();
-      if (parser.pos < parser.text.size() && parser.text[parser.pos] == ']') {
-        ++parser.pos;
-      } else {
-        while (!parser.failed) {
-          SpriteRecord sprite;
-          if (!ParseSprite(parser, sprite)) {
-            return false;
-          }
-          sprite.page_name = page.name;
-          sprite.page_index = page_index;
-          sprites.push_back(sprite);
-          ++page.sprite_count;
-          parser.SkipWs();
-          if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-            ++parser.pos;
-            continue;
-          }
-          if (!parser.Consume(']')) {
-            return false;
-          }
-          break;
-        }
-      }
-    } else if (!parser.SkipValue()) {
-      return false;
-    }
-    if (parser.failed) {
-      return false;
-    }
-    parser.SkipWs();
-    if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-      ++parser.pos;
-      continue;
-    }
-    if (!parser.Consume('}')) {
-      return false;
-    }
-    break;
-  }
-  if (page.file_path.empty() && !page.file_name.empty()) {
-    page.file_path = page.file_name;
-    if (page.file_path.size() < 4 || page.file_path.substr(page.file_path.size() - 4) != ".png") {
-      page.file_path += ".png";
+bool ReadLegacyPage(const nlohmann::json& value, PageRecord& page, std::vector<SpriteRecord>& sprites,
+                    int32_t page_index) {
+  page.name = value.at("name").get<std::string>();
+  if (value.contains("file_path") && value.at("file_path").is_string()) {
+    page.image = value.at("file_path").get<std::string>();
+  } else if (value.contains("file_name")) {
+    page.image = value.at("file_name").get<std::string>();
+    if (page.image.size() < 4 || page.image.substr(page.image.size() - 4) != ".png") {
+      page.image += ".png";
     }
   }
-  if (page.format.empty()) {
-    page.format = "PNG";
+  page.padding = value.value("padding", 0);
+  page.width = value.value("width", 0);
+  page.height = value.value("height", 0);
+
+  float first_u0 = 0;
+  float first_u1 = 0;
+  float first_v0 = 0;
+  float first_v1 = 0;
+  bool have_uv = false;
+  for (const nlohmann::json& sprite_json : value.at("sprites")) {
+    SpriteRecord sprite;
+    sprite.name = sprite_json.at("name").get<std::string>();
+    if (!ReadRect(sprite_json.at("source_rect"), sprite.rect)) {
+      return false;
+    }
+    const float u0 = sprite_json.at("u0").get<float>();
+    const float u1 = sprite_json.at("u1").get<float>();
+    const float v0 = sprite_json.at("v0").get<float>();
+    const float v1 = sprite_json.at("v1").get<float>();
+    if (!have_uv) {
+      first_u0 = u0;
+      first_u1 = u1;
+      first_v0 = v0;
+      first_v1 = v1;
+      have_uv = true;
+    }
+    sprite.original_width = sprite.rect.width;
+    sprite.original_height = sprite.rect.height;
+    sprite.page_name = page.name;
+    sprite.page_index = page_index;
+    sprites.push_back(sprite);
+    ++page.sprite_count;
   }
-  return have_name && have_file;
+  if ((page.width <= 0 || page.height <= 0) && have_uv && page.sprite_count > 0) {
+    const SpriteRecord& sprite = sprites.back();
+    if (page.width <= 0 && first_u1 > first_u0) {
+      page.width = static_cast<int32_t>(
+          std::lround(static_cast<double>(sprite.rect.width) / (first_u1 - first_u0)));
+    }
+    if (page.height <= 0 && first_v1 > first_v0) {
+      page.height = static_cast<int32_t>(
+          std::lround(static_cast<double>(sprite.rect.height) / (first_v1 - first_v0)));
+    }
+  }
+  return !page.name.empty() && page.width > 0 && page.height > 0;
+}
+
+void ReadOptions(const nlohmann::json& value, OptionsRecord& options) {
+  options.present = true;
+  options.max_width = value.value("max_width", options.max_width);
+  options.max_height = value.value("max_height", options.max_height);
+  options.padding = value.value("padding", options.padding);
+  options.power_of_two = value.value("power_of_two", options.power_of_two);
+  options.trim = value.value("trim", options.trim);
+  options.allow_rotation = value.value("allow_rotation", options.allow_rotation);
+  options.sheet_name = value.value("sheet_name", options.sheet_name);
+  options.pivot_x = value.value("pivot_x", options.pivot_x);
+  options.pivot_y = value.value("pivot_y", options.pivot_y);
+  options.premultiply_alpha = value.value("premultiply_alpha", options.premultiply_alpha);
+  options.group_animations = value.value("group_animations", options.group_animations);
+  if (value.contains("color_space")) {
+    ParseColorSpace(value.at("color_space").get<std::string>(), options.color_space);
+  }
+}
+
+nlohmann::json SpriteToJson(const SpriteRecord& sprite) {
+  nlohmann::json value;
+  value["name"] = sprite.name;
+  value["rect"] = {{"x", sprite.rect.x},
+                   {"y", sprite.rect.y},
+                   {"width", sprite.rect.width},
+                   {"height", sprite.rect.height}};
+  value["rotated"] = sprite.rotated;
+  value["hash"] = sprite.hash;
+  if (sprite.trimmed) {
+    value["trim"] = {{"x", sprite.trim_x},
+                     {"y", sprite.trim_y},
+                     {"original_width", sprite.original_width},
+                     {"original_height", sprite.original_height}};
+  }
+  if (sprite.pivot_x != 0.5f || sprite.pivot_y != 0.5f) {
+    value["pivot"] = {{"x", sprite.pivot_x}, {"y", sprite.pivot_y}};
+  }
+  if (sprite.nine_slice_set) {
+    value["nine_slice"] = {{"left", sprite.nine_left},
+                           {"top", sprite.nine_top},
+                           {"right", sprite.nine_right},
+                           {"bottom", sprite.nine_bottom}};
+  }
+  return value;
 }
 
 }  // namespace
 
-ris_atlas_packer_error WriteAtlasJson(const char* path, const std::vector<PageRecord>& pages,
-                                      const std::vector<SpriteRecord>& sprites) {
-  std::string out;
-  out += "{\n";
-  out += "  \"version\": \"0.1.0\",\n";
-  out += "  \"app\": \"ris-atlas-packer\",\n";
-  out += "  \"sprite_sheets\": [\n";
-  for (size_t page_index = 0; page_index < pages.size(); ++page_index) {
-    const PageRecord& page = pages[page_index];
-    AppendIndent(out, 2);
-    out += "{\n";
-    AppendIndent(out, 3);
-    out += "\"name\": ";
-    AppendEscaped(out, page.name);
-    out += ",\n";
-    AppendIndent(out, 3);
-    out += "\"file_name\": ";
-    AppendEscaped(out, page.file_name);
-    out += ",\n";
-    AppendIndent(out, 3);
-    out += "\"file_path\": ";
-    AppendEscaped(out, page.file_path);
-    out += ",\n";
-    AppendIndent(out, 3);
-    out += "\"padding\": " + std::to_string(page.padding) + ",\n";
-    AppendIndent(out, 3);
-    out += "\"format\": ";
-    AppendEscaped(out, page.format);
-    out += ",\n";
-    AppendIndent(out, 3);
-    out += "\"width\": " + std::to_string(page.width) + ",\n";
-    AppendIndent(out, 3);
-    out += "\"height\": " + std::to_string(page.height) + ",\n";
-    AppendIndent(out, 3);
-    out += "\"sprites\": [\n";
-
-    bool first = true;
-    for (const SpriteRecord& sprite : sprites) {
-      if (sprite.page_index != static_cast<int32_t>(page_index)) {
-        continue;
-      }
-      if (!first) {
-        out += ",\n";
-      }
-      first = false;
-      AppendIndent(out, 4);
-      out += "{\n";
-      AppendIndent(out, 5);
-      out += "\"name\": ";
-      AppendEscaped(out, sprite.name);
-      out += ",\n";
-      AppendIndent(out, 5);
-      out += "\"file_name\": ";
-      AppendEscaped(out, sprite.file_name);
-      out += ",\n";
-      AppendIndent(out, 5);
-      out += "\"source_rect\": { \"x\": " + std::to_string(sprite.source_rect.x) +
-             ", \"y\": " + std::to_string(sprite.source_rect.y) +
-             ", \"width\": " + std::to_string(sprite.source_rect.width) +
-             ", \"height\": " + std::to_string(sprite.source_rect.height) + " },\n";
-      AppendIndent(out, 5);
-      {
-        std::ostringstream uv;
-        uv.setf(std::ios::fixed);
-        uv.precision(8);
-        uv << "\"u0\": " << sprite.u0 << ",\n";
-        AppendIndent(out, 5);
-        out += uv.str();
-        uv.str("");
-        uv << "\"u1\": " << sprite.u1 << ",\n";
-        AppendIndent(out, 5);
-        out += uv.str();
-        uv.str("");
-        uv << "\"v0\": " << sprite.v0 << ",\n";
-        AppendIndent(out, 5);
-        out += uv.str();
-        uv.str("");
-        uv << "\"v1\": " << sprite.v1 << ",\n";
-        AppendIndent(out, 5);
-        out += uv.str();
-      }
-      AppendIndent(out, 5);
-      out += std::string("\"rotated\": ") + (sprite.rotated ? "true" : "false") + ",\n";
-      AppendIndent(out, 5);
-      out += std::string("\"trimmed\": ") + (sprite.trimmed ? "true" : "false") + ",\n";
-      AppendIndent(out, 5);
-      out += "\"original_width\": " + std::to_string(sprite.original_width) + ",\n";
-      AppendIndent(out, 5);
-      out += "\"original_height\": " + std::to_string(sprite.original_height) + ",\n";
-      AppendIndent(out, 5);
-      out += "\"trim_offset_x\": " + std::to_string(sprite.trim_offset_x) + ",\n";
-      AppendIndent(out, 5);
-      out += "\"trim_offset_y\": " + std::to_string(sprite.trim_offset_y) + "\n";
-      AppendIndent(out, 4);
-      out += "}";
-    }
-    out += "\n";
-    AppendIndent(out, 3);
-    out += "]\n";
-    AppendIndent(out, 2);
-    out += "}";
-    if (page_index + 1 < pages.size()) {
-      out += ",";
-    }
-    out += "\n";
-  }
-  out += "  ]\n";
-  out += "}\n";
-
-  std::ofstream file(path, std::ios::binary);
-  if (!file) {
-    return RIS_ATLAS_PACKER_FILE_WRITE_ERROR;
-  }
-  file.write(out.data(), static_cast<std::streamsize>(out.size()));
-  if (!file) {
-    return RIS_ATLAS_PACKER_FILE_WRITE_ERROR;
-  }
-  return RIS_ATLAS_PACKER_SUCCESS;
-}
-
-ris_atlas_packer_error ReadAtlasJson(const char* path, std::vector<PageRecord>& pages,
-                                     std::vector<SpriteRecord>& sprites) {
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    std::ifstream probe(path);
-    if (!probe) {
-      return RIS_ATLAS_PACKER_FILE_NOT_FOUND;
-    }
-    return RIS_ATLAS_PACKER_FILE_OPEN_FAILED;
-  }
-  std::ostringstream buffer;
-  buffer << input.rdbuf();
-  const std::string text = buffer.str();
-
-  JsonParser parser{text};
-  if (!parser.Consume('{')) {
-    return RIS_ATLAS_PACKER_PARSE_ERROR;
-  }
-  bool have_sheets = false;
-  parser.SkipWs();
-  while (!parser.failed) {
-    std::string key;
-    if (!parser.ParseString(key) || !parser.Consume(':')) {
-      return RIS_ATLAS_PACKER_PARSE_ERROR;
-    }
-    if (key == "sprite_sheets") {
-      if (!parser.Consume('[')) {
-        return RIS_ATLAS_PACKER_PARSE_ERROR;
-      }
-      have_sheets = true;
-      parser.SkipWs();
-      if (parser.pos < parser.text.size() && parser.text[parser.pos] == ']') {
-        ++parser.pos;
-      } else {
-        while (!parser.failed) {
-          PageRecord page;
-          const int32_t page_index = static_cast<int32_t>(pages.size());
-          if (!ParsePage(parser, page, sprites, page_index)) {
-            return RIS_ATLAS_PACKER_PARSE_ERROR;
-          }
-          // Page pixel size is not a RisSpriteToolkit field. Recover it from the sprite UVs
-          // when width/height were omitted: page = rect_edge / uv, using the first sprite.
-          if ((page.width <= 0 || page.height <= 0) && page.sprite_count > 0) {
-            for (const SpriteRecord& sprite : sprites) {
-              if (sprite.page_index != page_index) {
-                continue;
-              }
-              if (page.width <= 0 && sprite.u1 > sprite.u0) {
-                page.width = static_cast<int32_t>(std::lround(
-                    static_cast<double>(sprite.source_rect.width) / (sprite.u1 - sprite.u0)));
-              }
-              if (page.height <= 0 && sprite.v1 > sprite.v0) {
-                page.height = static_cast<int32_t>(std::lround(
-                    static_cast<double>(sprite.source_rect.height) / (sprite.v1 - sprite.v0)));
-              }
-              break;
-            }
-          }
-          pages.push_back(page);
-          parser.SkipWs();
-          if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-            ++parser.pos;
-            continue;
-          }
-          if (!parser.Consume(']')) {
-            return RIS_ATLAS_PACKER_PARSE_ERROR;
-          }
-          break;
-        }
-      }
-    } else if (!parser.SkipValue()) {
-      return RIS_ATLAS_PACKER_PARSE_ERROR;
-    }
-    parser.SkipWs();
-    if (parser.pos < parser.text.size() && parser.text[parser.pos] == ',') {
-      ++parser.pos;
+void BuildAnimations(const std::vector<SpriteRecord>& sprites,
+                     std::vector<AnimationRecord>& animations) {
+  animations.clear();
+  struct Frame {
+    std::string base;
+    int32_t number = 0;
+    std::string name;
+  };
+  std::vector<Frame> frames;
+  for (const SpriteRecord& sprite : sprites) {
+    const size_t split = sprite.name.find_last_of('_');
+    if (split == std::string::npos || split == 0 || split + 1 >= sprite.name.size()) {
       continue;
     }
-    if (!parser.Consume('}')) {
+    const std::string suffix = sprite.name.substr(split + 1);
+    bool digits = !suffix.empty();
+    for (char ch : suffix) {
+      if (!std::isdigit(static_cast<unsigned char>(ch))) {
+        digits = false;
+        break;
+      }
+    }
+    if (!digits) {
+      continue;
+    }
+    Frame frame;
+    frame.base = sprite.name.substr(0, split);
+    frame.number = static_cast<int32_t>(std::strtol(suffix.c_str(), nullptr, 10));
+    frame.name = sprite.name;
+    frames.push_back(frame);
+  }
+  std::sort(frames.begin(), frames.end(), [](const Frame& a, const Frame& b) {
+    if (a.base != b.base) {
+      return a.base < b.base;
+    }
+    if (a.number != b.number) {
+      return a.number < b.number;
+    }
+    return a.name < b.name;
+  });
+  for (const Frame& frame : frames) {
+    if (animations.empty() || animations.back().name != frame.base) {
+      AnimationRecord animation;
+      animation.name = frame.base;
+      animations.push_back(animation);
+    }
+    animations.back().frames.push_back(frame.name);
+  }
+}
+
+ris_atlas_packer_error WriteAtlasJson(const char* path, const AtlasDocument& document) {
+  try {
+    nlohmann::json root;
+    root["$schema"] = kSchemaUrl;
+    root["format_version"] = RIS_ATLAS_PACKER_FORMAT_VERSION;
+    root["app"] = {{"name", "ris-atlas-packer"}, {"version", "0.1.0"}};
+    root["options"] = {{"max_width", document.options.max_width},
+                       {"max_height", document.options.max_height},
+                       {"padding", document.options.padding},
+                       {"power_of_two", document.options.power_of_two},
+                       {"trim", document.options.trim},
+                       {"allow_rotation", document.options.allow_rotation},
+                       {"sheet_name", document.options.sheet_name},
+                       {"pivot_x", document.options.pivot_x},
+                       {"pivot_y", document.options.pivot_y},
+                       {"premultiply_alpha", document.options.premultiply_alpha},
+                       {"color_space", ColorSpaceName(document.options.color_space)},
+                       {"group_animations", document.options.group_animations}};
+    root["pages"] = nlohmann::json::array();
+    for (size_t page_index = 0; page_index < document.pages.size(); ++page_index) {
+      const PageRecord& page = document.pages[page_index];
+      nlohmann::json page_json;
+      page_json["name"] = page.name;
+      page_json["image"] = page.image;
+      page_json["width"] = page.width;
+      page_json["height"] = page.height;
+      page_json["padding"] = page.padding;
+      page_json["premultiplied_alpha"] = page.premultiplied_alpha;
+      page_json["color_space"] = ColorSpaceName(page.color_space);
+      page_json["sprites"] = nlohmann::json::array();
+      for (const SpriteRecord& sprite : document.sprites) {
+        if (sprite.page_index == static_cast<int32_t>(page_index)) {
+          page_json["sprites"].push_back(SpriteToJson(sprite));
+        }
+      }
+      root["pages"].push_back(page_json);
+    }
+    if (!document.animations.empty()) {
+      nlohmann::json animations = nlohmann::json::object();
+      for (const AnimationRecord& animation : document.animations) {
+        animations[animation.name] = animation.frames;
+      }
+      root["animations"] = animations;
+    }
+
+    std::ofstream file(path, std::ios::binary);
+    if (!file) {
+      return RIS_ATLAS_PACKER_FILE_WRITE_ERROR;
+    }
+    file << root.dump(2) << '\n';
+    if (!file) {
+      return RIS_ATLAS_PACKER_FILE_WRITE_ERROR;
+    }
+    return RIS_ATLAS_PACKER_SUCCESS;
+  } catch (const nlohmann::json::exception&) {
+    return RIS_ATLAS_PACKER_PARSE_ERROR;
+  } catch (const std::exception&) {
+    return RIS_ATLAS_PACKER_FILE_WRITE_ERROR;
+  }
+}
+
+ris_atlas_packer_error ReadAtlasJson(const char* path, AtlasDocument& document) {
+  document = AtlasDocument{};
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return RIS_ATLAS_PACKER_FILE_NOT_FOUND;
+  }
+  try {
+    nlohmann::json root = nlohmann::json::parse(input);
+    if (!root.is_object()) {
       return RIS_ATLAS_PACKER_PARSE_ERROR;
     }
-    break;
-  }
-  if (parser.failed || !have_sheets) {
+    const bool have_format = root.contains("format_version");
+    if (have_format) {
+      const int32_t format_version = root.at("format_version").get<int32_t>();
+      if (format_version > RIS_ATLAS_PACKER_FORMAT_VERSION) {
+        return RIS_ATLAS_PACKER_UNSUPPORTED_VERSION;
+      }
+      if (format_version != RIS_ATLAS_PACKER_FORMAT_VERSION || !root.contains("pages")) {
+        return RIS_ATLAS_PACKER_PARSE_ERROR;
+      }
+      if (root.contains("options")) {
+        ReadOptions(root.at("options"), document.options);
+      }
+      int32_t page_index = 0;
+      for (const nlohmann::json& page_json : root.at("pages")) {
+        PageRecord page;
+        if (!ReadPageV1(page_json, page, document.sprites, page_index)) {
+          return RIS_ATLAS_PACKER_PARSE_ERROR;
+        }
+        document.pages.push_back(page);
+        ++page_index;
+      }
+      if (root.contains("animations") && root.at("animations").is_object()) {
+        for (auto it = root.at("animations").begin(); it != root.at("animations").end(); ++it) {
+          AnimationRecord animation;
+          animation.name = it.key();
+          animation.frames = it.value().get<std::vector<std::string>>();
+          document.animations.push_back(animation);
+        }
+      }
+      return RIS_ATLAS_PACKER_SUCCESS;
+    }
+
+    if (!root.contains("sprite_sheets")) {
+      return RIS_ATLAS_PACKER_PARSE_ERROR;
+    }
+    int32_t page_index = 0;
+    for (const nlohmann::json& page_json : root.at("sprite_sheets")) {
+      PageRecord page;
+      if (!ReadLegacyPage(page_json, page, document.sprites, page_index)) {
+        return RIS_ATLAS_PACKER_PARSE_ERROR;
+      }
+      document.pages.push_back(page);
+      ++page_index;
+    }
+    return RIS_ATLAS_PACKER_SUCCESS;
+  } catch (const nlohmann::json::exception&) {
     return RIS_ATLAS_PACKER_PARSE_ERROR;
+  } catch (const std::exception&) {
+    return RIS_ATLAS_PACKER_FILE_READ_ERROR;
   }
-  for (PageRecord& page : pages) {
-    std::string format = page.format;
-    for (char& ch : format) {
-      ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    }
-    if (format != "PNG") {
-      return RIS_ATLAS_PACKER_UNSUPPORTED_FORMAT;
-    }
-  }
-  return RIS_ATLAS_PACKER_SUCCESS;
 }
 
 }  // namespace ris_atlas_packer_internal

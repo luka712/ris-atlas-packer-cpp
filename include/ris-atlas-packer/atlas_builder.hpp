@@ -88,6 +88,41 @@ class API_EXPORT AtlasBuilder {
   ErrorCode AddDirectory(const char* path, bool recursive = false);
 
   /**
+   * @brief Set the pivot of a sprite that has already been added.
+   * @param sprite_name Sprite name.
+   * @param pivot_x Pivot X in 0..1.
+   * @param pivot_y Pivot Y in 0..1.
+   * @return Success, or an error code.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode SetPivot(const char* sprite_name, float pivot_x, float pivot_y);
+
+  /**
+   * @brief Set nine-slice borders of a sprite that has already been added.
+   * @param sprite_name Sprite name.
+   * @param left Left border in pixels.
+   * @param top Top border in pixels.
+   * @param right Right border in pixels.
+   * @param bottom Bottom border in pixels.
+   * @return Success, or an error code.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode SetNineSlice(const char* sprite_name, int32_t left, int32_t top, int32_t right,
+                         int32_t bottom);
+
+  /**
+   * @brief True when an existing description matches the current inputs and options.
+   * @param json_path Existing description file.
+   * @param out_match Receives true when a rebuild can be skipped.
+   * @return Success, or an error if the file cannot be read.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode MatchesFile(const char* json_path, bool& out_match) const;
+
+  /**
    * @brief Pack the added sprites into @p atlas.
    * @param atlas Receives the packed atlas. Replaced on success.
    * @return Success, or an error code.

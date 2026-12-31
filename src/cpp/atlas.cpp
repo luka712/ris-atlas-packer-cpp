@@ -11,35 +11,38 @@ namespace {
 Sprite ToSprite(const ris_atlas_packer_sprite_info& info) {
   Sprite sprite;
   sprite.name = info.name != nullptr ? info.name : "";
-  sprite.file_name = info.file_name != nullptr ? info.file_name : "";
   sprite.page_name = info.page_name != nullptr ? info.page_name : "";
   sprite.page_index = info.page_index;
-  sprite.source_rect.x = info.source_rect.x;
-  sprite.source_rect.y = info.source_rect.y;
-  sprite.source_rect.width = info.source_rect.width;
-  sprite.source_rect.height = info.source_rect.height;
-  sprite.u0 = info.u0;
-  sprite.u1 = info.u1;
-  sprite.v0 = info.v0;
-  sprite.v1 = info.v1;
+  sprite.rect.x = info.rect.x;
+  sprite.rect.y = info.rect.y;
+  sprite.rect.width = info.rect.width;
+  sprite.rect.height = info.rect.height;
   sprite.rotated = info.rotated != 0;
-  sprite.trimmed = info.trimmed != 0;
-  sprite.original_width = info.original_width;
-  sprite.original_height = info.original_height;
-  sprite.trim_offset_x = info.trim_offset_x;
-  sprite.trim_offset_y = info.trim_offset_y;
+  sprite.trim.trimmed = info.trim.trimmed != 0;
+  sprite.trim.x = info.trim.x;
+  sprite.trim.y = info.trim.y;
+  sprite.trim.original_width = info.trim.original_width;
+  sprite.trim.original_height = info.trim.original_height;
+  sprite.pivot_x = info.pivot_x;
+  sprite.pivot_y = info.pivot_y;
+  sprite.nine_slice.enabled = info.nine_slice.enabled != 0;
+  sprite.nine_slice.left = info.nine_slice.left;
+  sprite.nine_slice.top = info.nine_slice.top;
+  sprite.nine_slice.right = info.nine_slice.right;
+  sprite.nine_slice.bottom = info.nine_slice.bottom;
+  sprite.hash = info.hash != nullptr ? info.hash : "";
   return sprite;
 }
 
 Page ToPage(const ris_atlas_packer_page_info& info) {
   Page page;
   page.name = info.name != nullptr ? info.name : "";
-  page.file_name = info.file_name != nullptr ? info.file_name : "";
-  page.file_path = info.file_path != nullptr ? info.file_path : "";
+  page.image = info.image != nullptr ? info.image : "";
   page.width = info.width;
   page.height = info.height;
   page.padding = info.padding;
-  page.format = info.format != nullptr ? info.format : "";
+  page.premultiplied_alpha = info.premultiplied_alpha != 0;
+  page.color_space = static_cast<ColorSpace>(info.color_space);
   page.sprite_count = info.sprite_count;
   return page;
 }
@@ -109,6 +112,44 @@ ErrorCode Atlas::GetSprite(int32_t sprite_index, Sprite& out_sprite) const {
       static_cast<ErrorCode>(ris_atlas_packer_atlas_get_sprite(atlas_, sprite_index, &info));
   if (error == ErrorCode::Success) {
     out_sprite = ToSprite(info);
+  }
+  return error;
+}
+
+ErrorCode Atlas::SpriteUv(const char* name, Uv& out_uv) const {
+  ris_atlas_packer_uv uv{};
+  const ErrorCode error = static_cast<ErrorCode>(ris_atlas_packer_atlas_sprite_uv(atlas_, name, &uv));
+  if (error == ErrorCode::Success) {
+    out_uv.u0 = uv.u0;
+    out_uv.v0 = uv.v0;
+    out_uv.u1 = uv.u1;
+    out_uv.v1 = uv.v1;
+  }
+  return error;
+}
+
+int32_t Atlas::AnimationCount() const { return ris_atlas_packer_atlas_animation_count(atlas_); }
+
+ErrorCode Atlas::GetAnimation(int32_t animation_index, std::string& out_name,
+                              int32_t& out_frame_count) const {
+  const char* name = nullptr;
+  int32_t frame_count = 0;
+  const ErrorCode error = static_cast<ErrorCode>(
+      ris_atlas_packer_atlas_get_animation(atlas_, animation_index, &name, &frame_count));
+  if (error == ErrorCode::Success) {
+    out_name = name != nullptr ? name : "";
+    out_frame_count = frame_count;
+  }
+  return error;
+}
+
+ErrorCode Atlas::GetAnimationFrame(const char* animation_name, int32_t frame_index,
+                                   std::string& out_sprite_name) const {
+  const char* sprite_name = nullptr;
+  const ErrorCode error = static_cast<ErrorCode>(ris_atlas_packer_atlas_get_animation_frame(
+      atlas_, animation_name, frame_index, &sprite_name));
+  if (error == ErrorCode::Success) {
+    out_sprite_name = sprite_name != nullptr ? sprite_name : "";
   }
   return error;
 }

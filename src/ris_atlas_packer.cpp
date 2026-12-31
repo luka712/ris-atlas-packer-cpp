@@ -16,17 +16,19 @@ struct ris_atlas_packer_builder {
 };
 
 struct ris_atlas_packer_atlas {
-  std::vector<ris_atlas_packer_internal::PageRecord> pages;
-  std::vector<ris_atlas_packer_internal::SpriteRecord> sprites;
+  ris_atlas_packer_internal::AtlasDocument document;
   std::vector<ris_atlas_packer_internal::PagePixels> pixels;
   bool has_pixels = false;
 };
 
 namespace {
 
+using ris_atlas_packer_internal::AnimationRecord;
+using ris_atlas_packer_internal::AtlasDocument;
+using ris_atlas_packer_internal::BuildAnimations;
 using ris_atlas_packer_internal::IsPowerOfTwo;
-using ris_atlas_packer_internal::kMaxPageDimension;
 using ris_atlas_packer_internal::NextPowerOfTwo;
+using ris_atlas_packer_internal::OptionsRecord;
 using ris_atlas_packer_internal::PagePixels;
 using ris_atlas_packer_internal::PageRecord;
 using ris_atlas_packer_internal::PlacedSprite;
@@ -285,24 +287,85 @@ ris_atlas_packer_error AddLoadedImage(ris_atlas_packer_builder* builder, SourceI
   return RIS_ATLAS_PACKER_SUCCESS;
 }
 
-void FillSpriteInfo(const ris_atlas_packer_atlas* atlas, const SpriteRecord& sprite,
-                    ris_atlas_packer_sprite_info* out_sprite) {
+void FillSpriteInfo(const SpriteRecord& sprite, ris_atlas_packer_sprite_info* out_sprite) {
   out_sprite->name = sprite.name.c_str();
-  out_sprite->file_name = sprite.file_name.c_str();
   out_sprite->page_name = sprite.page_name.c_str();
   out_sprite->page_index = sprite.page_index;
-  out_sprite->source_rect = sprite.source_rect;
-  out_sprite->u0 = sprite.u0;
-  out_sprite->u1 = sprite.u1;
-  out_sprite->v0 = sprite.v0;
-  out_sprite->v1 = sprite.v1;
+  out_sprite->rect = sprite.rect;
   out_sprite->rotated = sprite.rotated ? 1u : 0u;
-  out_sprite->trimmed = sprite.trimmed ? 1u : 0u;
-  out_sprite->original_width = sprite.original_width;
-  out_sprite->original_height = sprite.original_height;
-  out_sprite->trim_offset_x = sprite.trim_offset_x;
-  out_sprite->trim_offset_y = sprite.trim_offset_y;
-  (void)atlas;
+  out_sprite->trim.trimmed = sprite.trimmed ? 1u : 0u;
+  out_sprite->trim.x = sprite.trim_x;
+  out_sprite->trim.y = sprite.trim_y;
+  out_sprite->trim.original_width = sprite.original_width;
+  out_sprite->trim.original_height = sprite.original_height;
+  out_sprite->pivot_x = sprite.pivot_x;
+  out_sprite->pivot_y = sprite.pivot_y;
+  out_sprite->nine_slice.enabled = sprite.nine_slice_set ? 1u : 0u;
+  out_sprite->nine_slice.left = sprite.nine_left;
+  out_sprite->nine_slice.top = sprite.nine_top;
+  out_sprite->nine_slice.right = sprite.nine_right;
+  out_sprite->nine_slice.bottom = sprite.nine_bottom;
+  out_sprite->hash = sprite.hash.c_str();
+}
+
+SourceImage* FindImage(ris_atlas_packer_builder* builder, const char* sprite_name) {
+  if (builder == nullptr || sprite_name == nullptr) {
+    return nullptr;
+  }
+  for (SourceImage& image : builder->images) {
+    if (image.name == sprite_name) {
+      return &image;
+    }
+  }
+  return nullptr;
+}
+
+std::string RelativeSpriteName(const std::filesystem::path& root, const std::filesystem::path& file) {
+  std::error_code ec;
+  std::filesystem::path relative = std::filesystem::relative(file, root, ec);
+  if (ec) {
+    relative = file.filename();
+  }
+  relative.replace_extension();
+  return relative.generic_string();
+}
+
+OptionsRecord OptionsFromC(const ris_atlas_packer_options& options, const std::string& sheet_name) {
+  OptionsRecord record;
+  record.max_width = options.max_width;
+  record.max_height = options.max_height;
+  record.padding = options.padding;
+  record.power_of_two = options.power_of_two != 0;
+  record.trim = options.trim != 0;
+  record.allow_rotation = options.allow_rotation != 0;
+  record.sheet_name = sheet_name;
+  record.pivot_x = options.pivot_x;
+  record.pivot_y = options.pivot_y;
+  record.premultiply_alpha = options.premultiply_alpha != 0;
+  record.color_space = options.color_space;
+  record.group_animations = options.group_animations != 0;
+  record.present = true;
+  return record;
+}
+
+bool OptionsMatch(const OptionsRecord& stored, const OptionsRecord& current) {
+  return stored.present && stored.max_width == current.max_width &&
+         stored.max_height == current.max_height && stored.padding == current.padding &&
+         stored.power_of_two == current.power_of_two && stored.trim == current.trim &&
+         stored.allow_rotation == current.allow_rotation && stored.sheet_name == current.sheet_name &&
+         stored.pivot_x == current.pivot_x && stored.pivot_y == current.pivot_y &&
+         stored.premultiply_alpha == current.premultiply_alpha &&
+         stored.color_space == current.color_space &&
+         stored.group_animations == current.group_animations;
+}
+
+void Premultiply(PagePixels& page) {
+  for (size_t i = 0; i < page.rgba.size(); i += 4) {
+    const uint32_t alpha = page.rgba[i + 3];
+    page.rgba[i] = static_cast<uint8_t>((page.rgba[i] * alpha + 127) / 255);
+    page.rgba[i + 1] = static_cast<uint8_t>((page.rgba[i + 1] * alpha + 127) / 255);
+    page.rgba[i + 2] = static_cast<uint8_t>((page.rgba[i + 2] * alpha + 127) / 255);
+  }
 }
 
 }  // namespace
@@ -320,6 +383,11 @@ void ris_atlas_packer_options_init(ris_atlas_packer_options* options) {
   options->trim = 0;
   options->allow_rotation = 0;
   options->sheet_name = "sprite_sheet";
+  options->pivot_x = 0.5f;
+  options->pivot_y = 0.5f;
+  options->premultiply_alpha = 0;
+  options->color_space = RIS_ATLAS_PACKER_COLOR_SPACE_SRGB;
+  options->group_animations = 1;
 }
 
 const char* ris_atlas_packer_error_string(ris_atlas_packer_error error) {
@@ -348,6 +416,8 @@ const char* ris_atlas_packer_error_string(ris_atlas_packer_error error) {
       return "duplicate name";
     case RIS_ATLAS_PACKER_NOT_FOUND:
       return "not found";
+    case RIS_ATLAS_PACKER_UNSUPPORTED_VERSION:
+      return "unsupported version";
   }
   return "unknown error";
 }
@@ -374,6 +444,14 @@ ris_atlas_packer_error ris_atlas_packer_builder_create(const ris_atlas_packer_op
   }
   if (resolved.power_of_two != 0 &&
       (!IsPowerOfTwo(resolved.max_width) || !IsPowerOfTwo(resolved.max_height))) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  if (resolved.pivot_x < 0.0f || resolved.pivot_x > 1.0f || resolved.pivot_y < 0.0f ||
+      resolved.pivot_y > 1.0f) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  if (resolved.color_space != RIS_ATLAS_PACKER_COLOR_SPACE_SRGB &&
+      resolved.color_space != RIS_ATLAS_PACKER_COLOR_SPACE_LINEAR) {
     return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
   }
 
@@ -408,7 +486,8 @@ ris_atlas_packer_error ris_atlas_packer_builder_add_png_file(ris_atlas_packer_bu
   if (load_error != RIS_ATLAS_PACKER_SUCCESS) {
     return load_error;
   }
-  image.file_name = FileName(file_path);
+  image.pivot_x = builder->options.pivot_x;
+  image.pivot_y = builder->options.pivot_y;
   if (sprite_name != nullptr && sprite_name[0] != '\0') {
     image.name = sprite_name;
   } else {
@@ -457,12 +536,90 @@ ris_atlas_packer_error ris_atlas_packer_builder_add_directory(ris_atlas_packer_b
 
   std::sort(files.begin(), files.end());
   for (const std::filesystem::path& file : files) {
+    const std::string name = RelativeSpriteName(directory, file);
     const ris_atlas_packer_error add_error =
-        ris_atlas_packer_builder_add_png_file(builder, file.string().c_str(), nullptr);
+        ris_atlas_packer_builder_add_png_file(builder, file.string().c_str(), name.c_str());
     if (add_error != RIS_ATLAS_PACKER_SUCCESS) {
       return add_error;
     }
   }
+  return RIS_ATLAS_PACKER_SUCCESS;
+}
+
+ris_atlas_packer_error ris_atlas_packer_builder_set_pivot(ris_atlas_packer_builder* builder,
+                                                          const char* sprite_name, float pivot_x,
+                                                          float pivot_y) {
+  if (pivot_x < 0.0f || pivot_x > 1.0f || pivot_y < 0.0f || pivot_y > 1.0f) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  SourceImage* image = FindImage(builder, sprite_name);
+  if (image == nullptr) {
+    return builder == nullptr || sprite_name == nullptr ? RIS_ATLAS_PACKER_INVALID_ARGUMENT
+                                                        : RIS_ATLAS_PACKER_NOT_FOUND;
+  }
+  image->pivot_set = true;
+  image->pivot_x = pivot_x;
+  image->pivot_y = pivot_y;
+  return RIS_ATLAS_PACKER_SUCCESS;
+}
+
+ris_atlas_packer_error ris_atlas_packer_builder_set_nine_slice(ris_atlas_packer_builder* builder,
+                                                               const char* sprite_name,
+                                                               int32_t left, int32_t top,
+                                                               int32_t right, int32_t bottom) {
+  if (left < 0 || top < 0 || right < 0 || bottom < 0) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  SourceImage* image = FindImage(builder, sprite_name);
+  if (image == nullptr) {
+    return builder == nullptr || sprite_name == nullptr ? RIS_ATLAS_PACKER_INVALID_ARGUMENT
+                                                        : RIS_ATLAS_PACKER_NOT_FOUND;
+  }
+  image->nine_slice_set = true;
+  image->nine_left = left;
+  image->nine_top = top;
+  image->nine_right = right;
+  image->nine_bottom = bottom;
+  return RIS_ATLAS_PACKER_SUCCESS;
+}
+
+ris_atlas_packer_error ris_atlas_packer_builder_matches_file(ris_atlas_packer_builder* builder,
+                                                             const char* json_path,
+                                                             uint32_t* out_match) {
+  if (builder == nullptr || json_path == nullptr || out_match == nullptr) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  *out_match = 0;
+  AtlasDocument document;
+  const ris_atlas_packer_error read_error =
+      ris_atlas_packer_internal::ReadAtlasJson(json_path, document);
+  if (read_error != RIS_ATLAS_PACKER_SUCCESS) {
+    return read_error;
+  }
+  const OptionsRecord current = OptionsFromC(builder->options, builder->sheet_name);
+  if (!OptionsMatch(document.options, current) ||
+      document.sprites.size() != builder->images.size()) {
+    return RIS_ATLAS_PACKER_SUCCESS;
+  }
+  for (const SourceImage& image : builder->images) {
+    bool found = false;
+    for (const SpriteRecord& sprite : document.sprites) {
+      if (sprite.name == image.name && sprite.hash == image.hash &&
+          sprite.pivot_x == (image.pivot_set ? image.pivot_x : builder->options.pivot_x) &&
+          sprite.pivot_y == (image.pivot_set ? image.pivot_y : builder->options.pivot_y) &&
+          sprite.nine_slice_set == image.nine_slice_set &&
+          (!image.nine_slice_set ||
+           (sprite.nine_left == image.nine_left && sprite.nine_top == image.nine_top &&
+            sprite.nine_right == image.nine_right && sprite.nine_bottom == image.nine_bottom))) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return RIS_ATLAS_PACKER_SUCCESS;
+    }
+  }
+  *out_match = 1;
   return RIS_ATLAS_PACKER_SUCCESS;
 }
 
@@ -532,15 +689,17 @@ ris_atlas_packer_error ris_atlas_packer_builder_pack(ris_atlas_packer_builder* b
   }
 
   atlas->pixels.resize(skyline_pages.size());
-  atlas->pages.resize(skyline_pages.size());
+  atlas->document.pages.resize(skyline_pages.size());
+  atlas->document.options = OptionsFromC(builder->options, builder->sheet_name);
   for (size_t page_index = 0; page_index < skyline_pages.size(); ++page_index) {
     PagePixels& pixels = atlas->pixels[page_index];
     pixels.name = builder->sheet_name + "_" + std::to_string(page_index);
-    pixels.file_name = pixels.name;
-    pixels.file_path = pixels.name + ".png";
+    pixels.image = pixels.name + ".png";
     pixels.width = max_width;
     pixels.height = max_height;
     pixels.padding = padding;
+    pixels.premultiplied_alpha = builder->options.premultiply_alpha != 0;
+    pixels.color_space = builder->options.color_space;
     const size_t byte_count = static_cast<size_t>(max_width) * static_cast<size_t>(max_height) * 4;
     pixels.rgba.assign(byte_count, 0);
   }
@@ -585,7 +744,13 @@ ris_atlas_packer_error ris_atlas_packer_builder_pack(ris_atlas_packer_builder* b
     }
   }
 
-  atlas->sprites.reserve(placed.size());
+  if (builder->options.premultiply_alpha != 0) {
+    for (PagePixels& pixels : atlas->pixels) {
+      Premultiply(pixels);
+    }
+  }
+
+  atlas->document.sprites.reserve(placed.size());
   for (size_t i = 0; i < placed.size(); ++i) {
     const PlacedSprite& item = placed[i];
     const PreparedSprite& sprite = prepared[static_cast<size_t>(item.prepared_index)];
@@ -594,37 +759,44 @@ ris_atlas_packer_error ris_atlas_packer_builder_pack(ris_atlas_packer_builder* b
 
     SpriteRecord record;
     record.name = image.name;
-    record.file_name = image.file_name;
+    record.hash = image.hash;
     record.page_name = page.name;
     record.page_index = item.page_index;
-    record.source_rect.x = item.x;
-    record.source_rect.y = item.y;
-    record.source_rect.width = item.width;
-    record.source_rect.height = item.height;
-    record.u0 = static_cast<float>(item.x) / static_cast<float>(page.width);
-    record.u1 = static_cast<float>(item.x + item.width) / static_cast<float>(page.width);
-    record.v0 = static_cast<float>(item.y) / static_cast<float>(page.height);
-    record.v1 = static_cast<float>(item.y + item.height) / static_cast<float>(page.height);
+    record.rect.x = item.x;
+    record.rect.y = item.y;
+    record.rect.width = item.width;
+    record.rect.height = item.height;
     record.rotated = item.rotated;
     record.trimmed = sprite.trimmed;
+    record.trim_x = sprite.trim_x;
+    record.trim_y = sprite.trim_y;
     record.original_width = image.width;
     record.original_height = image.height;
-    record.trim_offset_x = sprite.trim_x;
-    record.trim_offset_y = sprite.trim_y;
-    atlas->sprites.push_back(std::move(record));
+    record.pivot_x = image.pivot_set ? image.pivot_x : builder->options.pivot_x;
+    record.pivot_y = image.pivot_set ? image.pivot_y : builder->options.pivot_y;
+    record.nine_slice_set = image.nine_slice_set;
+    record.nine_left = image.nine_left;
+    record.nine_top = image.nine_top;
+    record.nine_right = image.nine_right;
+    record.nine_bottom = image.nine_bottom;
+    atlas->document.sprites.push_back(std::move(record));
   }
 
   for (size_t page_index = 0; page_index < atlas->pixels.size(); ++page_index) {
     const PagePixels& pixels = atlas->pixels[page_index];
-    PageRecord& page = atlas->pages[page_index];
+    PageRecord& page = atlas->document.pages[page_index];
     page.name = pixels.name;
-    page.file_name = pixels.file_name;
-    page.file_path = pixels.file_path;
+    page.image = pixels.image;
     page.width = pixels.width;
     page.height = pixels.height;
     page.padding = pixels.padding;
-    page.format = "PNG";
+    page.premultiplied_alpha = pixels.premultiplied_alpha;
+    page.color_space = pixels.color_space;
     page.sprite_count = pixels.sprite_count;
+  }
+
+  if (builder->options.group_animations != 0) {
+    BuildAnimations(atlas->document.sprites, atlas->document.animations);
   }
 
   atlas->has_pixels = true;
@@ -650,7 +822,7 @@ ris_atlas_packer_error ris_atlas_packer_atlas_write(const ris_atlas_packer_atlas
   }
 
   for (const PagePixels& page : atlas->pixels) {
-    const std::filesystem::path png_path = std::filesystem::path(directory) / page.file_path;
+    const std::filesystem::path png_path = std::filesystem::path(directory) / page.image;
     const ris_atlas_packer_error write_error = ris_atlas_packer_internal::WritePngFile(
         png_path.string().c_str(), page.width, page.height, page.rgba.data());
     if (write_error != RIS_ATLAS_PACKER_SUCCESS) {
@@ -660,8 +832,7 @@ ris_atlas_packer_error ris_atlas_packer_atlas_write(const ris_atlas_packer_atlas
 
   const std::filesystem::path json_path =
       std::filesystem::path(directory) / (std::string(bundle_name) + ".json");
-  return ris_atlas_packer_internal::WriteAtlasJson(json_path.string().c_str(), atlas->pages,
-                                                   atlas->sprites);
+  return ris_atlas_packer_internal::WriteAtlasJson(json_path.string().c_str(), atlas->document);
 }
 
 ris_atlas_packer_error ris_atlas_packer_atlas_load(const char* json_path,
@@ -676,7 +847,7 @@ ris_atlas_packer_error ris_atlas_packer_atlas_load(const char* json_path,
     return RIS_ATLAS_PACKER_OUT_OF_MEMORY;
   }
   const ris_atlas_packer_error read_error =
-      ris_atlas_packer_internal::ReadAtlasJson(json_path, atlas->pages, atlas->sprites);
+      ris_atlas_packer_internal::ReadAtlasJson(json_path, atlas->document);
   if (read_error != RIS_ATLAS_PACKER_SUCCESS) {
     delete atlas;
     return read_error;
@@ -694,24 +865,24 @@ int32_t ris_atlas_packer_atlas_page_count(const ris_atlas_packer_atlas* atlas) {
   if (atlas == nullptr) {
     return 0;
   }
-  return static_cast<int32_t>(atlas->pages.size());
+  return static_cast<int32_t>(atlas->document.pages.size());
 }
 
 ris_atlas_packer_error ris_atlas_packer_atlas_get_page(const ris_atlas_packer_atlas* atlas,
                                                        int32_t page_index,
                                                        ris_atlas_packer_page_info* out_page) {
   if (atlas == nullptr || out_page == nullptr || page_index < 0 ||
-      page_index >= static_cast<int32_t>(atlas->pages.size())) {
+      page_index >= static_cast<int32_t>(atlas->document.pages.size())) {
     return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
   }
-  const PageRecord& page = atlas->pages[static_cast<size_t>(page_index)];
+  const PageRecord& page = atlas->document.pages[static_cast<size_t>(page_index)];
   out_page->name = page.name.c_str();
-  out_page->file_name = page.file_name.c_str();
-  out_page->file_path = page.file_path.c_str();
+  out_page->image = page.image.c_str();
   out_page->width = page.width;
   out_page->height = page.height;
   out_page->padding = page.padding;
-  out_page->format = page.format.c_str();
+  out_page->premultiplied_alpha = page.premultiplied_alpha ? 1u : 0u;
+  out_page->color_space = page.color_space;
   out_page->sprite_count = page.sprite_count;
   return RIS_ATLAS_PACKER_SUCCESS;
 }
@@ -720,17 +891,17 @@ int32_t ris_atlas_packer_atlas_sprite_count(const ris_atlas_packer_atlas* atlas)
   if (atlas == nullptr) {
     return 0;
   }
-  return static_cast<int32_t>(atlas->sprites.size());
+  return static_cast<int32_t>(atlas->document.sprites.size());
 }
 
 ris_atlas_packer_error ris_atlas_packer_atlas_get_sprite(const ris_atlas_packer_atlas* atlas,
                                                          int32_t sprite_index,
                                                          ris_atlas_packer_sprite_info* out_sprite) {
   if (atlas == nullptr || out_sprite == nullptr || sprite_index < 0 ||
-      sprite_index >= static_cast<int32_t>(atlas->sprites.size())) {
+      sprite_index >= static_cast<int32_t>(atlas->document.sprites.size())) {
     return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
   }
-  FillSpriteInfo(atlas, atlas->sprites[static_cast<size_t>(sprite_index)], out_sprite);
+  FillSpriteInfo(atlas->document.sprites[static_cast<size_t>(sprite_index)], out_sprite);
   return RIS_ATLAS_PACKER_SUCCESS;
 }
 
@@ -740,11 +911,80 @@ ris_atlas_packer_error ris_atlas_packer_atlas_find_sprite(
   if (atlas == nullptr || name == nullptr || out_sprite == nullptr) {
     return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
   }
-  for (const SpriteRecord& sprite : atlas->sprites) {
+  for (const SpriteRecord& sprite : atlas->document.sprites) {
     if (sprite.name == name) {
-      FillSpriteInfo(atlas, sprite, out_sprite);
+      FillSpriteInfo(sprite, out_sprite);
       return RIS_ATLAS_PACKER_SUCCESS;
     }
+  }
+  return RIS_ATLAS_PACKER_NOT_FOUND;
+}
+
+ris_atlas_packer_error ris_atlas_packer_atlas_sprite_uv(const ris_atlas_packer_atlas* atlas,
+                                                        const char* name,
+                                                        ris_atlas_packer_uv* out_uv) {
+  if (atlas == nullptr || name == nullptr || out_uv == nullptr) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  for (const SpriteRecord& sprite : atlas->document.sprites) {
+    if (sprite.name != name) {
+      continue;
+    }
+    if (sprite.page_index < 0 ||
+        sprite.page_index >= static_cast<int32_t>(atlas->document.pages.size())) {
+      return RIS_ATLAS_PACKER_PARSE_ERROR;
+    }
+    const PageRecord& page = atlas->document.pages[static_cast<size_t>(sprite.page_index)];
+    if (page.width <= 0 || page.height <= 0) {
+      return RIS_ATLAS_PACKER_PARSE_ERROR;
+    }
+    out_uv->u0 = static_cast<float>(sprite.rect.x) / static_cast<float>(page.width);
+    out_uv->v0 = static_cast<float>(sprite.rect.y) / static_cast<float>(page.height);
+    out_uv->u1 = static_cast<float>(sprite.rect.x + sprite.rect.width) / static_cast<float>(page.width);
+    out_uv->v1 =
+        static_cast<float>(sprite.rect.y + sprite.rect.height) / static_cast<float>(page.height);
+    return RIS_ATLAS_PACKER_SUCCESS;
+  }
+  return RIS_ATLAS_PACKER_NOT_FOUND;
+}
+
+int32_t ris_atlas_packer_atlas_animation_count(const ris_atlas_packer_atlas* atlas) {
+  if (atlas == nullptr) {
+    return 0;
+  }
+  return static_cast<int32_t>(atlas->document.animations.size());
+}
+
+ris_atlas_packer_error ris_atlas_packer_atlas_get_animation(const ris_atlas_packer_atlas* atlas,
+                                                            int32_t animation_index,
+                                                            const char** out_name,
+                                                            int32_t* out_frame_count) {
+  if (atlas == nullptr || out_name == nullptr || out_frame_count == nullptr || animation_index < 0 ||
+      animation_index >= static_cast<int32_t>(atlas->document.animations.size())) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  const AnimationRecord& animation = atlas->document.animations[static_cast<size_t>(animation_index)];
+  *out_name = animation.name.c_str();
+  *out_frame_count = static_cast<int32_t>(animation.frames.size());
+  return RIS_ATLAS_PACKER_SUCCESS;
+}
+
+ris_atlas_packer_error ris_atlas_packer_atlas_get_animation_frame(
+    const ris_atlas_packer_atlas* atlas, const char* animation_name, int32_t frame_index,
+    const char** out_sprite_name) {
+  if (atlas == nullptr || animation_name == nullptr || out_sprite_name == nullptr ||
+      frame_index < 0) {
+    return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+  }
+  for (const AnimationRecord& animation : atlas->document.animations) {
+    if (animation.name != animation_name) {
+      continue;
+    }
+    if (frame_index >= static_cast<int32_t>(animation.frames.size())) {
+      return RIS_ATLAS_PACKER_INVALID_ARGUMENT;
+    }
+    *out_sprite_name = animation.frames[static_cast<size_t>(frame_index)].c_str();
+    return RIS_ATLAS_PACKER_SUCCESS;
   }
   return RIS_ATLAS_PACKER_NOT_FOUND;
 }

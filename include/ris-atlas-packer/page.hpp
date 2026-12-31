@@ -12,29 +12,30 @@
 #include <string>
 
 #include "../macros.hpp"
+#include "pack_options.hpp"
 
 namespace ris_atlas_packer {
 
 /**
- * @brief Atlas page name, image file, size and padding.
+ * @brief Atlas page name, image file, size, padding and color metadata.
  *
  * @note AI-generated documentation.
  */
 struct API_EXPORT Page {
   /** Page name, for example "sprite_sheet_0". */
   std::string name;
-  /** Page name stored in the description file. */
-  std::string file_name;
   /** Page image file name, for example "sprite_sheet_0.png". */
-  std::string file_path;
+  std::string image;
   /** Page width in pixels. */
   int32_t width = 0;
   /** Page height in pixels. */
   int32_t height = 0;
   /** Padding used when the page was packed. */
   int32_t padding = 0;
-  /** Image format. "PNG" in version 0.1.0. */
-  std::string format;
+  /** True if the page pixels are premultiplied by alpha. */
+  bool premultiplied_alpha = false;
+  /** Color-space metadata. */
+  ColorSpace color_space = ColorSpace::Srgb;
   /** Number of sprites on this page. */
   int32_t sprite_count = 0;
 };

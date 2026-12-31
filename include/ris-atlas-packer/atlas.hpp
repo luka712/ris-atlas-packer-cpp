@@ -124,6 +124,48 @@ class API_EXPORT Atlas {
    */
   ErrorCode FindSprite(const char* name, Sprite& out_sprite) const;
 
+  /**
+   * @brief Compute texture coordinates for a sprite.
+   * @param name Sprite name.
+   * @param out_uv Receives the coordinates. Unchanged on failure.
+   * @return Success, NotFound, or another error code.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode SpriteUv(const char* name, Uv& out_uv) const;
+
+  /**
+   * @brief Number of animations. Zero when the atlas is empty.
+   * @return Animation count.
+   *
+   * @note AI-generated documentation.
+   */
+  int32_t AnimationCount() const;
+
+  /**
+   * @brief Read one animation name and frame count.
+   * @param animation_index Animation index.
+   * @param out_name Receives the animation name.
+   * @param out_frame_count Receives the frame count.
+   * @return Success, or an error code.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode GetAnimation(int32_t animation_index, std::string& out_name,
+                         int32_t& out_frame_count) const;
+
+  /**
+   * @brief Read one animation frame sprite name.
+   * @param animation_name Animation name.
+   * @param frame_index Frame index.
+   * @param out_sprite_name Receives the sprite name.
+   * @return Success, NotFound, or another error code.
+   *
+   * @note AI-generated documentation.
+   */
+  ErrorCode GetAnimationFrame(const char* animation_name, int32_t frame_index,
+                              std::string& out_sprite_name) const;
+
  private:
   friend class AtlasBuilder;
 
