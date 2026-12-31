@@ -1,0 +1,137 @@
+# develop -> GitHub pre-release v<version>-dev.<run>
+# main    -> GitHub release     v<version>
+#
+# Each release gets one archive per platform (shared library + CLI + headers + licenses) and a SHA256SUMS file.
+name: Publish
+
+on:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compute version
+        id: ver
+        run: |
+          BASE=$(python3 -c "import json;print(json.load(open('vcpkg.json'))['version'])")
+          CMAKE_VER=$(sed -nE 's/^ *VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt | head -1)
+          if [ "$BASE" != "$CMAKE_VER" ]; then
+            echo "::error::Version mismatch: vcpkg.json=$BASE, CMakeLists.txt=$CMAKE_VER"; exit 1
+          fi
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            VERSION="$BASE"; PRERELEASE=false
+            if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+              echo "::error::Tag v${VERSION} already exists. Bump the version in CMakeLists.txt and vcpkg.json before merging to main."
+              exit 1
+            fi
+          else
+            VERSION="${BASE}-dev.${GITHUB_RUN_NUMBER}"; PRERELEASE=true
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Publishing $VERSION (prerelease=$PRERELEASE)"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-24.04,    rid: linux-x64,   triplet: x64-linux }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, triplet: arm64-linux }
+          - { os: windows-latest,   rid: win-x64,     triplet: x64-windows-static-md }
+          - { os: windows-11-arm,   rid: win-arm64,   triplet: arm64-windows-static-md }
+          - { os: macos-15,         rid: osx-arm64,   triplet: arm64-osx }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VCPKG_FORCE_SYSTEM_BINARIES: ${{ startsWith(matrix.os, 'ubuntu') && endsWith(matrix.os, 'arm') && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up vcpkg
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.$([ "$RUNNER_OS" = Windows ] && echo bat || echo sh)" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+
+      # Catch2 is a test-only dependency. The shared library vendors stb and links it privately.
+      # Windows uses the *-windows-static-md triplets and the default dynamic CRT (/MD).
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON -DRIS_ATLAS_PACKER_BUILD_TESTS=ON -DRIS_ATLAS_PACKER_BUILD_CLI=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        shell: bash
+        run: |
+          cd build
+          if [ -f Release/ris_atlas_packer_tests.exe ]; then ./Release/ris_atlas_packer_tests.exe --order decl; else ./ris_atlas_packer_tests --order decl; fi
+
+      - name: Package
+        shell: bash
+        run: |
+          NAME="ris_atlas_packer-v${VERSION}-${{ matrix.rid }}"
+          cmake --install build --config Release --prefix "stage/${NAME}"
+          rm -rf "stage/${NAME}/lib/cmake"
+          scripts/collect_licenses.sh "build/vcpkg_installed/${{ matrix.triplet }}" "stage/${NAME}/share/ris_atlas_packer/third_party"
+          # tar.gz on Linux/macOS keeps the .so/.dylib symlinks; zip on Windows.
+          if [ "$RUNNER_OS" = Windows ]; then EXT=zip; else EXT=tar.gz; fi
+          if [ "$EXT" = zip ]; then (cd stage && cmake -E tar cf "../${NAME}.zip" --format=zip "${NAME}")
+          else tar -C stage -czf "${NAME}.tar.gz" "${NAME}"; fi
+          ls -l "${NAME}".*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ris_atlas_packer-${{ matrix.rid }}
+          path: |
+            ris_atlas_packer-v*.zip
+            ris_atlas_packer-v*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        run: |
+          cd dist
+          sha256sum ris_atlas_packer-v* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          FLAGS="--generate-notes --target ${GITHUB_SHA} --repo ${GITHUB_REPOSITORY}"
+          if [ "${{ needs.version.outputs.prerelease }}" = "true" ]; then FLAGS="$FLAGS --prerelease"; fi
+          gh release create "v${VERSION}" --title "v${VERSION}" $FLAGS ris_atlas_packer-v* SHA256SUMS.txt

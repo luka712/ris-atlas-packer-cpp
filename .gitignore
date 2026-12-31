@@ -42,6 +42,8 @@
 [Bb]uild/
 [Bb]uild-*/
 cmake-build-*/
+out/
+vcpkg_installed/
 
 # CMake generated files
 CMakeFiles/
@@ -57,12 +59,23 @@ compile_commands.json
 *.bak
 *.swp
 
-# vcpkg
-vcpkg_installed/
+# IDEs
+.idea/
+.vs/
+.vscode/
+*.user
 
-# debug information files
-*.dwo
+# Machine-specific CMake presets
+CMakeUserPresets.json
+
+# Local-only build scripts (copy from the *.template.* versions)
+scripts/build_linux.sh
+scripts/build_linux_arm.sh
+scripts/build_macos.sh
+scripts/build_windows.ps1
+scripts/build_windows_arm.ps1
 
 # test output & cache
 Testing/
 .cache/
+test_files/output_*
