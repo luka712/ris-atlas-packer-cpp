@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main, develop]   # main/develop are handled by the publish workflows
+
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up vcpkg
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.$([ "$RUNNER_OS" = Windows ] && echo bat || echo sh)" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Ensure CMake 3.30 or newer
+        shell: bash
+        run: |
+          if cmake --version | head -1 | grep -Eq 'cmake version (3\.(3[0-9]|[4-9][0-9])|[4-9]\.)'; then
+            cmake --version
+            exit 0
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            choco install cmake --version=3.31.6 --installargs 'ADD_CMAKE_TO_PATH=System' -y
+          elif [ "$RUNNER_OS" = macOS ]; then
+            brew install cmake
+          else
+            curl -fsSL -o /tmp/cmake.sh https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.sh
+            sudo mkdir -p /opt/cmake
+            sudo bash /tmp/cmake.sh --skip-license --prefix=/opt/cmake
+            echo "/opt/cmake/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Configure
+        shell: bash
+        run: |
+          # Windows CI matches Publish: static dependencies, dynamic CRT (/MD).
+          TRIPLET=""
+          if [ "$RUNNER_OS" = Windows ]; then TRIPLET="-DVCPKG_TARGET_TRIPLET=x64-windows-static-md"; fi
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" $TRIPLET
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        shell: bash
+        run: |
+          cd build
+          if [ -f Release/ris_atlas_packer_tests.exe ]; then ./Release/ris_atlas_packer_tests.exe --order decl; else ./ris_atlas_packer_tests --order decl; fi
